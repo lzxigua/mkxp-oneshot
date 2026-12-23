@@ -1,0 +1,39 @@
+name: Build Journal
+
+on:
+  push:
+    paths:
+      - 'journal/w32/**'
+      - '.github/workflows/build-journal.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC (x86)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Compile resources
+        working-directory: journal\w32\journal
+        run: rc /nologo /fo res.res src\resources.rc
+
+      - name: Compile and link
+        working-directory: journal\w32\journal
+        run: >
+          cl /nologo /O2 /W3 /DNDEBUG /DWIN32 /DUNICODE /D_UNICODE
+          src\main.c src\journal.c src\niko.c res.res
+          /Fe:_______.exe
+          /link /SUBSYSTEM:WINDOWS
+          user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: journal-exe
+          path: journal\w32\journal\_______.exe
+          if-no-files-found: error
