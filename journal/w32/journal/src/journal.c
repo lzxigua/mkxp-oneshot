@@ -10,6 +10,7 @@
 #define DEFAULT_WIDTH 800
 #define DEFAULT_HEIGHT 600
 #define IMAGE_PATH_MAX_SIZE 512
+#define IN_BUFFER_SIZE 256
 
 #define WINDOW_STYLE (WS_OVERLAPPEDWINDOW ^ (WS_THICKFRAME | WS_MAXIMIZEBOX))
 
@@ -114,20 +115,82 @@ LRESULT CALLBACK journal_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         HDC hdc;
         HDC hdcMem;
 
-        WaitForSingleObject(image_mutex, INFINITE);
         hdc = BeginPaint(hwnd, &ps);
-        hdcMem = CreateCompatibleDC(hdc);
-        HGDIOBJ oldBitmap = SelectObject(hdcMem, image_handle);
-        BitBlt(hdc, 0, 0, DEFAULT_WIDTH, DEFAULT_HEIGHT, hdcMem, 0, 0, SRCCOPY);
-        SelectObject(hdcMem, oldBitmap);
-        DeleteDC(hdcMem);
+        if (image_mutex)
+            WaitForSingleObject(image_mutex, INFINITE);
+        if (image_handle) {
+            hdcMem = CreateCompatibleDC(hdc);
+            HGDIOBJ oldBitmap = SelectObject(hdcMem, image_handle);
+            BitBlt(hdc, 0, 0, DEFAULT_WIDTH, DEFAULT_HEIGHT, hdcMem, 0, 0, SRCCOPY);
+            SelectObject(hdcMem, oldBitmap);
+            DeleteDC(hdcMem);
+        }
         EndPaint(hwnd, &ps);
-        ReleaseMutex(image_mutex);
+        if (image_mutex)
+            ReleaseMutex(image_mutex);
     } break;
 
     default:
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
+    return 0;
+}
+
+// IPC thread: the page-switch channel the game writes to.
+//
+// Kept byte-compatible with the original: 256-byte fixed messages on
+// \\.\pipe\oneshot-game-to-journal, where a leading NUL means "quit". A
+// caller that only wants the standalone window can ignore it; a caller that
+// drives the journal over the pipe (this mod) uses it to change pages while
+// the window is already open.
+static DWORD WINAPI ipc_thread(LPVOID lpParam)
+{
+    (void)lpParam;
+
+    char message[IN_BUFFER_SIZE];
+    DWORD len;
+
+    HANDLE pipe = CreateNamedPipeW(L"\\\\.\\pipe\\oneshot-game-to-journal",
+                                   PIPE_ACCESS_INBOUND,
+                                   PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                                   PIPE_UNLIMITED_INSTANCES,
+                                   IN_BUFFER_SIZE,
+                                   IN_BUFFER_SIZE,
+                                   0,
+                                   NULL);
+    if (pipe == INVALID_HANDLE_VALUE)
+        return 1;
+
+    for (;;) {
+        // A NULL return here is the normal "client went away" case; retrying
+        // keeps the server alive across reconnects, as the original did.
+        if (!ConnectNamedPipe(pipe, NULL)) {
+            if (GetLastError() != ERROR_PIPE_CONNECTED)
+                continue;
+        }
+        for (;;) {
+            if (ReadFile(pipe, message, IN_BUFFER_SIZE, &len, NULL) && len == IN_BUFFER_SIZE) {
+                if (message[0] == 0) {
+                    // Ask the UI thread to close rather than killing the process
+                    // from here, so the window and the bitmaps are released.
+                    if (window)
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    return 0;
+                }
+                if (image_mutex)
+                    WaitForSingleObject(image_mutex, INFINITE);
+                loadImage(message);
+                if (window)
+                    InvalidateRect(window, NULL, FALSE);
+                if (image_mutex)
+                    ReleaseMutex(image_mutex);
+            } else {
+                break;
+            }
+        }
+        DisconnectNamedPipe(pipe);
+    }
+
     return 0;
 }
 
@@ -194,11 +257,24 @@ int do_journal(const char *page)
     ShowWindow(window, SW_SHOWNOACTIVATE);
     UpdateWindow(window);
 
+    // Start serving page switches. The handle is kept so it can be stopped
+    // cleanly; the thread also exits on its own when it sees the quit message.
+    HANDLE thread = CreateThread(NULL, 0, ipc_thread, NULL, 0, NULL);
+
     // Dispatch messages until the window closes.
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+    }
+
+    if (thread) {
+        // The thread may be parked in ConnectNamedPipe waiting for a client.
+        // Give it a moment to notice the quit, then let it go: the window is
+        // already destroyed, so a late InvalidateRect is harmless.
+        WaitForSingleObject(thread, 500);
+        CloseHandle(thread);
+        thread = NULL;
     }
 
     if (image_handle) {
