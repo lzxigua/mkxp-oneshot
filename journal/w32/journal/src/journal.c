@@ -151,12 +151,16 @@ int do_journal(const char *page)
     wc.cbClsExtra       = 0;
     wc.cbWndExtra       = 0;
     wc.hInstance        = module;
-    wc.hIcon            = LoadIconW(module, L"MAINICON");
+    // No title-bar icon and no caption text, matching the original window:
+    // LoadIcon(NULL, L"MAINICON") resolves against the system resources, finds
+    // nothing and yields NULL. Loading MAINICON from this module would put the
+    // icon in the title bar, which the game's journal never shows.
+    wc.hIcon            = NULL;
     wc.hCursor          = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground    = NULL;
     wc.lpszMenuName     = NULL;
     wc.lpszClassName    = journal_classname;
-    wc.hIconSm          = LoadIconW(module, L"MAINICON");
+    wc.hIconSm          = NULL;
 
     if (!RegisterClassExW(&wc))
         return 1;
@@ -170,7 +174,7 @@ int do_journal(const char *page)
 
     window = CreateWindowExW(WS_EX_COMPOSITED | WS_EX_LAYERED,
                              journal_classname,
-                             L"Journal",
+                             L"",
                              WINDOW_STYLE,
                              CW_USEDEFAULT, CW_USEDEFAULT,
                              winrect.right - winrect.left,
