@@ -151,16 +151,19 @@ int do_journal(const char *page)
     wc.cbClsExtra       = 0;
     wc.cbWndExtra       = 0;
     wc.hInstance        = module;
-    // No title-bar icon and no caption text, matching the original window:
-    // LoadIcon(NULL, L"MAINICON") resolves against the system resources, finds
-    // nothing and yields NULL. Loading MAINICON from this module would put the
-    // icon in the title bar, which the game's journal never shows.
+    // The original registers these two icons with a NULL hInstance:
+    //   wc.hIcon   = LoadIcon(NULL, L"MAINICON");   -> name not found, NULL
+    //   wc.hIconSm = LoadIcon(NULL, IDI_APPLICATION);
+    // IDI_APPLICATION is a MAKEINTRESOURCE constant, so it still resolves and
+    // the small icon slot ends up holding the stock application icon. That is
+    // the icon the taskbar shows, and the big slot stays empty, which is why
+    // the title bar has no icon. Reproduced here rather than "cleaned up".
     wc.hIcon            = NULL;
     wc.hCursor          = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground    = NULL;
     wc.lpszMenuName     = NULL;
     wc.lpszClassName    = journal_classname;
-    wc.hIconSm          = NULL;
+    wc.hIconSm          = LoadIconW(NULL, IDI_APPLICATION);
 
     if (!RegisterClassExW(&wc))
         return 1;
