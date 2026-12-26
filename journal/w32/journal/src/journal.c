@@ -25,20 +25,43 @@ static HWND window = NULL;
 
 static char DataPath[512];
 
-// Directory of this executable, with no trailing backslash.
-static void resolveDataPath(void)
+// Registry key holding the folder the game assets live under.
+//
+// The original read HKCU\Software\OneShot\GameDirectory, written by the game at
+// install time. The mod does the same thing under its own name: OneShot's key
+// is left alone, so a real install of the game keeps working next to it.
+static const WCHAR REG_SUBKEY[] = L"Software\\Onecraft";
+static const WCHAR REG_VALUE[]  = L"GameDirectory";
+
+// Read the asset root from the registry. Returns TRUE when a non-empty value
+// was found. DataPath is cleared either way, so a stale path never survives.
+static BOOL resolveDataPath(void)
 {
-    char exePath[MAX_PATH];
-    DWORD n = GetModuleFileNameA(NULL, exePath, MAX_PATH);
+    HKEY key;
+    DWORD size = (DWORD)sizeof(DataPath);
+    DWORD type = 0;
+    LONG rc;
+
     memset(DataPath, 0, sizeof(DataPath));
-    if (n == 0 || n >= MAX_PATH)
-        return;
 
-    char *slash = strrchr(exePath, '\\');
-    if (slash)
-        *slash = 0;
+    rc = RegOpenKeyExW(HKEY_CURRENT_USER, REG_SUBKEY, 0, KEY_READ, &key);
+    if (rc != ERROR_SUCCESS)
+        return FALSE;
 
-    strncpy(DataPath, exePath, sizeof(DataPath) - 1);
+    rc = RegQueryValueExW(key, REG_VALUE, NULL, &type, (LPBYTE)DataPath, &size);
+    RegCloseKey(key);
+
+    if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
+        memset(DataPath, 0, sizeof(DataPath));
+        return FALSE;
+    }
+
+    // RegQueryValueExW writes the string plus its terminator, or reports the
+    // size it needed. Force a terminator at the end of the buffer so a value
+    // that exactly filled it cannot be read past.
+    DataPath[sizeof(DataPath) - 1] = 0;
+
+    return DataPath[0] != 0;
 }
 
 static void loadImage(const char *name)
@@ -75,6 +98,8 @@ static void loadImage(const char *name)
         langCode = emptyString;
     }
 
+    // Without a registry value there is nowhere useful to look, so the caller
+    // falls back to the bundled clover rather than showing an empty window.
     if (DataPath[0]) {
         // <exe dir>\Graphics\Journal\<lang>\<name>.bmp
         if (langCode[0]) {
@@ -198,6 +223,8 @@ int do_journal(const char *page)
 {
     HINSTANCE module = GetModuleHandleW(NULL);
 
+    // Assets come from the registry-set game folder. When the key is absent the
+    // bundled clover still draws, so the window opens instead of failing.
     resolveDataPath();
 
     // Load the requested page, or the bundled clover when none was given.
