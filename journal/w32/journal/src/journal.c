@@ -33,35 +33,52 @@ static char DataPath[512];
 static const WCHAR REG_SUBKEY[] = L"Software\\Onecraft";
 static const WCHAR REG_VALUE[]  = L"GameDirectory";
 
-// Read the asset root from the registry. Returns TRUE when a non-empty value
-// was found. DataPath is cleared either way, so a stale path never survives.
+// Read the asset root from the registry into DataPath as UTF-8.
+//
+// The value is REG_SZ, which Windows defines as UTF-16, so it is received into
+// a wide buffer and converted. Reading it straight into a char buffer is the
+// bug the original has: RegQueryValueExW writes UTF-16 and the bytes are then
+// used as a narrow string, which turns every path into mojibake.
+//
+// Returns TRUE when a non-empty value was found. DataPath is cleared either
+// way, so a stale path never survives.
 static BOOL resolveDataPath(void)
 {
     HKEY key;
-    DWORD size = (DWORD)sizeof(DataPath);
+    WCHAR wide[512];
+    DWORD size = (DWORD)sizeof(wide);
     DWORD type = 0;
     LONG rc;
+    BOOL ok = FALSE;
 
     memset(DataPath, 0, sizeof(DataPath));
+    memset(wide, 0, sizeof(wide));
 
     rc = RegOpenKeyExW(HKEY_CURRENT_USER, REG_SUBKEY, 0, KEY_READ, &key);
     if (rc != ERROR_SUCCESS)
         return FALSE;
 
-    rc = RegQueryValueExW(key, REG_VALUE, NULL, &type, (LPBYTE)DataPath, &size);
+    rc = RegQueryValueExW(key, REG_VALUE, NULL, &type, (LPBYTE)wide, &size);
     RegCloseKey(key);
 
-    if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
-        memset(DataPath, 0, sizeof(DataPath));
-        return FALSE;
+    if (rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ)) {
+        // Force a terminator in case the value exactly filled the buffer.
+        wide[(sizeof(wide) / sizeof(wide[0])) - 1] = 0;
+
+        if (wide[0] != 0) {
+            int n = WideCharToMultiByte(CP_UTF8, 0, wide, -1,
+                                        DataPath, (int)sizeof(DataPath), NULL, NULL);
+            if (n > 1) {
+                ok = TRUE;
+            } else {
+                // Too long for the buffer, or not convertible: drop it rather
+                // than hand a truncated path to LoadImageA.
+                memset(DataPath, 0, sizeof(DataPath));
+            }
+        }
     }
 
-    // RegQueryValueExW writes the string plus its terminator, or reports the
-    // size it needed. Force a terminator at the end of the buffer so a value
-    // that exactly filled it cannot be read past.
-    DataPath[sizeof(DataPath) - 1] = 0;
-
-    return DataPath[0] != 0;
+    return ok;
 }
 
 static void loadImage(const char *name)
