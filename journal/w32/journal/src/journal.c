@@ -81,10 +81,41 @@ static BOOL resolveDataPath(void)
     return ok;
 }
 
-static void loadImage(const char *name)
+// Try to load one page from the current DataPath.
+//
+// Split out of loadImage so it can be attempted twice: once with the path read
+// at startup, and once after re-reading the registry. The player can uninstall
+// or move the game while the window is open, which changes where the pages are
+// without changing anything this process knows about.
+static HBITMAP loadFromDataPath(const char *imageName, const char *langCode)
 {
     char imagePath[IMAGE_PATH_MAX_SIZE];
+    HBITMAP handle = NULL;
 
+    if (!DataPath[0])
+        return NULL;
+
+    // <DataPath>\Graphics\Journal\<lang>\<name>.bmp
+    if (langCode[0]) {
+        snprintf(imagePath, sizeof(imagePath), "%s\\Graphics\\Journal\\%s\\%s.bmp",
+                 DataPath, langCode, imageName);
+        handle = LoadImageA(NULL, imagePath, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
+    }
+
+    // fall back to the untranslated file in the journal root
+    if (!handle) {
+        snprintf(imagePath, sizeof(imagePath), "%s\\Graphics\\Journal\\%s.bmp",
+                 DataPath, imageName);
+        handle = LoadImageA(NULL, imagePath, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
+        if (!handle)
+            err = GetLastError();
+    }
+
+    return handle;
+}
+
+static void loadImage(const char *name)
+{
     if (image_handle) {
         DeleteObject(image_handle);
         image_handle = NULL;
@@ -115,24 +146,18 @@ static void loadImage(const char *name)
         langCode = emptyString;
     }
 
-    // Without a registry value there is nowhere useful to look, so the caller
-    // falls back to the bundled clover rather than showing an empty window.
-    if (DataPath[0]) {
-        // <exe dir>\Graphics\Journal\<lang>\<name>.bmp
-        if (langCode[0]) {
-            snprintf(imagePath, sizeof(imagePath), "%s\\Graphics\\Journal\\%s\\%s.bmp",
-                     DataPath, langCode, imageName);
-            image_handle = LoadImageA(NULL, imagePath, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
-        }
+    image_handle = loadFromDataPath(imageName, langCode);
 
-        // fall back to the untranslated file in the journal root
-        if (!image_handle) {
-            snprintf(imagePath, sizeof(imagePath), "%s\\Graphics\\Journal\\%s.bmp",
-                     DataPath, imageName);
-            image_handle = LoadImageA(NULL, imagePath, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
-            if (!image_handle)
-                err = GetLastError();
-        }
+    // A miss may mean the folder moved, not that the page is gone. The mod
+    // rewrites the registry when it notices the game moved, so re-reading it
+    // once picks the new location up without restarting the viewer.
+    if (!image_handle) {
+        char previous[sizeof(DataPath)];
+        strncpy(previous, DataPath, sizeof(previous) - 1);
+        previous[sizeof(previous) - 1] = 0;
+
+        if (resolveDataPath() && strcmp(previous, DataPath) != 0)
+            image_handle = loadFromDataPath(imageName, langCode);
     }
 
     // Nothing loaded: keep a page on screen rather than a blank window.
